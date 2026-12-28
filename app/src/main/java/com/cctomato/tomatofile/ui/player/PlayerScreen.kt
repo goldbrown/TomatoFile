@@ -1,7 +1,6 @@
 package com.cctomato.tomatofile.ui.player
 
 import android.app.Activity
-import android.content.pm.ActivityInfo
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -95,6 +94,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cctomato.tomatofile.ui.components.GradientButton
+import com.cctomato.tomatofile.ui.components.NetworkSpeedBadge
 import com.cctomato.tomatofile.ui.theme.TomatoAccents
 import com.cctomato.tomatofile.ui.tv.LocalTvMode
 import com.cctomato.tomatofile.ui.tv.tvFocus
@@ -136,19 +136,10 @@ fun PlayerScreen(
     var toast by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
-        val previous = activity?.requestedOrientation
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            activity?.requestedOrientation =
-                previous ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             viewModel.pause()
-        }
-    }
-
-    LaunchedEffect(videoMode, activity) {
-        if (videoMode) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
     }
 
@@ -358,6 +349,18 @@ fun PlayerScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp)
             )
         }
+
+        // Sits above the video independently of auto-hidden controls so remote download speed
+        // stays visible while playing; the badge hides itself when no bytes are moving.
+        NetworkSpeedBadge(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                // Below the title row so long titles are never covered by the pill.
+                .padding(top = 64.dp, end = 14.dp),
+            containerColor = Color.Black.copy(alpha = 0.55f),
+            contentColor = Color.White
+        )
 
         AnimatedVisibility(
             visible = controlsVisible || !videoMode,

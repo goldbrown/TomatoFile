@@ -28,9 +28,13 @@ class CacheViewModel(application: Application) : AndroidViewModel(application) {
         refresh()
     }
 
+    private suspend fun combinedStats(): CacheStats =
+        runCatching { container.cache.stats() + container.streamCache.stats() }
+            .getOrDefault(CacheStats())
+
     fun refresh() {
         viewModelScope.launch {
-            _stats.value = runCatching { container.cache.stats() }.getOrDefault(CacheStats())
+            _stats.value = combinedStats()
         }
     }
 
@@ -38,12 +42,13 @@ class CacheViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _busy.value = true
             container.cache.clearAll()
+            container.streamCache.clearAll()
             runCatching {
                 withContext(Dispatchers.IO) {
                     coil.Coil.imageLoader(getApplication()).diskCache?.clear()
                 }
             }
-            _stats.value = runCatching { container.cache.stats() }.getOrDefault(CacheStats())
+            _stats.value = combinedStats()
             _busy.value = false
         }
     }
@@ -52,7 +57,8 @@ class CacheViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _busy.value = true
             container.cache.clearSource(sourceId)
-            _stats.value = runCatching { container.cache.stats() }.getOrDefault(CacheStats())
+            container.streamCache.clearSource(sourceId)
+            _stats.value = combinedStats()
             _busy.value = false
         }
     }
@@ -61,7 +67,8 @@ class CacheViewModel(application: Application) : AndroidViewModel(application) {
         container.settings.setCacheLimitMb(mb)
         viewModelScope.launch {
             container.cache.trimToLimit()
-            _stats.value = runCatching { container.cache.stats() }.getOrDefault(CacheStats())
+            container.streamCache.trimToLimit()
+            _stats.value = combinedStats()
         }
     }
 }

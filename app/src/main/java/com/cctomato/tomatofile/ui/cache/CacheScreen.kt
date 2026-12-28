@@ -112,7 +112,7 @@ fun CacheScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "浏览远程文件时，图片、PDF、文本与 Office 文件会缓存到本地。再次打开同一文件时直接读取缓存，远程文件发生变化后会自动刷新。",
+                            "浏览远程文件时，图片、PDF、文本与 Office 文件会缓存到本地；视频与音频边播边缓存，播完后即可离线观看。再次打开时直接读取缓存，远程文件发生变化后会自动刷新。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

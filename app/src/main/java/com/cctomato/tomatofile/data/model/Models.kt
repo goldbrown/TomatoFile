@@ -167,7 +167,18 @@ data class CacheStats(
     val maxBytes: Long = 0L,
     val itemCount: Int = 0,
     val perSource: Map<String, Long> = emptyMap()
-)
+) {
+    operator fun plus(other: CacheStats): CacheStats {
+        val merged = HashMap<String, Long>(perSource)
+        other.perSource.forEach { (id, bytes) -> merged[id] = (merged[id] ?: 0L) + bytes }
+        return CacheStats(
+            totalBytes = totalBytes + other.totalBytes,
+            maxBytes = maxOf(maxBytes, other.maxBytes),
+            itemCount = itemCount + other.itemCount,
+            perSource = merged
+        )
+    }
+}
 
 data class ImageMetadata(
     val width: Int = 0,

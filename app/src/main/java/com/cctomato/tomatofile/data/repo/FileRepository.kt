@@ -1,6 +1,7 @@
 package com.cctomato.tomatofile.data.repo
 
 import com.cctomato.tomatofile.data.cache.RemoteCache
+import com.cctomato.tomatofile.data.cache.StreamCache
 import com.cctomato.tomatofile.data.fs.FileSystemClient
 import com.cctomato.tomatofile.data.fs.FileSystemException
 import com.cctomato.tomatofile.data.fs.FtpFileSystem
@@ -27,7 +28,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class FileRepository(
     private val cache: RemoteCache,
-    private val networkSpeed: NetworkSpeedMonitor
+    private val networkSpeed: NetworkSpeedMonitor,
+    val streamCache: StreamCache? = null
 ) {
     private val clients = ConcurrentHashMap<String, FileSystemClient>()
 
@@ -86,7 +88,10 @@ class FileRepository(
         client(source).upload(target, input, size, mimeType)
         if (source.type != SourceType.LOCAL) {
             // The PUT already succeeded; finish the cache cleanup even if the caller was cancelled.
-            withContext(NonCancellable) { cache.invalidate(source.id, target) }
+            withContext(NonCancellable) {
+                cache.invalidate(source.id, target)
+                streamCache?.invalidate(source.id, target)
+            }
         }
         target
     }

@@ -1,5 +1,6 @@
 package com.cctomato.tomatofile.data.player
 
+import com.cctomato.tomatofile.data.cache.StreamCache
 import com.cctomato.tomatofile.data.fs.FileSystemClient
 import com.cctomato.tomatofile.data.model.FileEntry
 import com.cctomato.tomatofile.data.model.FileSource
@@ -56,34 +57,58 @@ class LocalRandomAccessReader(private val file: File) : RandomAccessReader {
 /**
  * Remote files are read with ranged requests, one stream per call. Memory stays flat, and every
  * backend already implemented by the app keeps working unchanged.
+ *
+ * When a [streamCache] is available, fetched ranges are saved to disk and later reads are served
+ * from the cache, so a played video becomes locally cached without waiting for a full download.
  */
 class RemoteRandomAccessReader(
     private val client: FileSystemClient,
     private val path: String,
-    override val size: Long
+    override val size: Long,
+    private val streamCache: StreamCache? = null,
+    private val source: FileSource? = null,
+    private val entry: FileEntry? = null
 ) : RandomAccessReader {
 
     override fun read(offset: Long, length: Int): ByteArray {
         if (offset < 0L || length <= 0) return ByteArray(0)
         if (size > 0L && offset >= size) return ByteArray(0)
         val wanted = if (size > 0L) minOf(length.toLong(), size - offset).toInt() else length
-        val buffer = ByteArray(wanted)
-        var done = 0
+        val cache = streamCache
+        val fileSource = source
+        val fileEntry = entry
         // The stream is opened on the IO dispatcher, but reads themselves block, so callers must
         // already be off the main thread (HTTP worker or IO dispatcher).
-        runBlocking(Dispatchers.IO) {
-            client.openStream(path, offset).use { input ->
-                while (done < wanted) {
-                    val read = input.read(buffer, done, wanted - done)
-                    if (read < 0) break
-                    done += read
+        return if (cache != null && fileSource != null && fileEntry != null && fileEntry.size > 0L) {
+            runBlocking(Dispatchers.IO) {
+                cache.read(fileSource, fileEntry, offset, wanted) { gapOffset, gapLength ->
+                    fetch(gapOffset, gapLength)
                 }
             }
+        } else {
+            runBlocking(Dispatchers.IO) { fetch(offset, wanted) }
         }
-        return if (done == wanted) buffer else buffer.copyOf(done)
     }
 
-    override fun close() = Unit
+    private suspend fun fetch(offset: Long, length: Int): ByteArray {
+        val buffer = ByteArray(length)
+        var done = 0
+        client.openStream(path, offset).use { input ->
+            while (done < length) {
+                val read = input.read(buffer, done, length - done)
+                if (read < 0) break
+                done += read
+            }
+        }
+        return if (done == buffer.size) buffer else buffer.copyOf(done)
+    }
+
+    override fun close() {
+        // Playback ended: trim now that the active entry no longer needs eviction protection.
+        streamCache?.let { cache ->
+            runBlocking(Dispatchers.IO) { cache.trimToLimit() }
+        }
+    }
 }
 
 /** Opens the appropriate reader for a resolved file entry. */
@@ -96,7 +121,14 @@ object RandomAccessReaders {
         if (source.type == SourceType.LOCAL) {
             LocalRandomAccessReader(requireFile(repository, source, entry))
         } else if (entry.size > 0L) {
-            RemoteRandomAccessReader(repository.client(source), entry.path, entry.size)
+            RemoteRandomAccessReader(
+                client = repository.client(source),
+                path = entry.path,
+                size = entry.size,
+                streamCache = repository.streamCache,
+                source = source,
+                entry = entry
+            )
         } else {
             // The HTTP server needs a real byte length for Content-Length, so an unreported size
             // forces a download into the preview cache first.

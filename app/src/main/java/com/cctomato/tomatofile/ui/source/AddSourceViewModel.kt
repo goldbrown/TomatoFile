@@ -124,6 +124,7 @@ class AddSourceViewModel(
             container.repository.invalidate(source.id)
             if (source.type != SourceType.LOCAL) {
                 container.cache.clearSource(source.id)
+                container.streamCache.clearSource(source.id)
             }
             val saved = container.sources.save(source)
             _saving.value = false

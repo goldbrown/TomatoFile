@@ -24,7 +24,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshStats() {
         viewModelScope.launch {
-            _stats.value = runCatching { container.cache.stats() }.getOrDefault(CacheStats())
+            _stats.value = runCatching {
+                container.cache.stats() + container.streamCache.stats()
+            }.getOrDefault(CacheStats())
         }
     }
 
@@ -34,6 +36,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             if (removed) {
                 container.repository.invalidate(source.id)
                 container.cache.clearSource(source.id)
+                container.streamCache.clearSource(source.id)
                 refreshStats()
             }
             onDone(removed)
@@ -43,6 +46,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSourceCache(source: FileSource) {
         viewModelScope.launch {
             container.cache.clearSource(source.id)
+            container.streamCache.clearSource(source.id)
             refreshStats()
         }
     }
@@ -50,6 +54,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAllCache() {
         viewModelScope.launch {
             container.cache.clearAll()
+            container.streamCache.clearAll()
             refreshStats()
         }
     }
