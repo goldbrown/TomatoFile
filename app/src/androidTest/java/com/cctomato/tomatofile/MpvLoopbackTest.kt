@@ -6,6 +6,7 @@ import com.cctomato.tomatofile.data.cache.RemoteCache
 import com.cctomato.tomatofile.data.model.FileEntry
 import com.cctomato.tomatofile.data.model.FileSource
 import com.cctomato.tomatofile.data.model.SourceType
+import com.cctomato.tomatofile.data.net.NetworkSpeedMonitor
 import com.cctomato.tomatofile.data.player.MediaStreamServer
 import com.cctomato.tomatofile.data.player.MpvPlayer
 import com.cctomato.tomatofile.data.player.RandomAccessReaders
@@ -39,7 +40,10 @@ class MpvLoopbackTest {
     @Test
     fun mpvPlaysThroughLoopbackServer() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val repo = FileRepository(RemoteCache(ctx, SettingsStore(ctx)))
+        val repo = FileRepository(
+            RemoteCache(ctx, SettingsStore(ctx)),
+            NetworkSpeedMonitor(autoStart = false)
+        )
 
         val entry: FileEntry = runBlocking {
             repo.list(webdav, "/").firstOrNull { it.name == "1.mkv" }

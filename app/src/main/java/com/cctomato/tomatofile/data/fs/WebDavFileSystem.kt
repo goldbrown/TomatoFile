@@ -5,18 +5,26 @@ import com.cctomato.tomatofile.data.model.FileKinds
 import com.cctomato.tomatofile.data.model.FileSource
 import com.cctomato.tomatofile.data.model.FsPaths
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.Buffer
+import okio.BufferedSink
+import okio.source
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.StringReader
 import java.time.Instant
@@ -44,13 +52,27 @@ class WebDavFileSystem(private val source: FileSource) : FileSystemClient {
         .retryOnConnectionFailure(true)
         .build()
 
+    // OkHttp would turn a redirected PUT into a body-less GET, so a 3xx response could look
+    // like a successful upload. Uploads therefore treat redirects as an error the user can fix.
+    private val uploadClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    /** Encodes each path segment so spaces, Unicode and characters like '#'/'?' stay literal. */
+    private fun urlFor(relative: String, directory: Boolean = false): HttpUrl {
+        if (relative.isEmpty()) return baseUrl
+        val builder = baseUrl.newBuilder()
+        return if (directory) {
+            builder.addPathSegments("$relative/").build()
+        } else {
+            builder.addPathSegments(relative).build()
+        }
+    }
+
     override suspend fun list(path: String): List<FileEntry> = withContext(Dispatchers.IO) {
         val relative = FsPaths.normalize(path).trim('/')
-        val directoryUrl = if (relative.isEmpty()) {
-            baseUrl
-        } else {
-            baseUrl.resolve("$relative/") ?: throw FileSystemException("WebDAV 路径无效")
-        }
+        val directoryUrl = urlFor(relative, directory = true)
         val request = Request.Builder()
             .url(directoryUrl)
             .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA_TYPE))
@@ -73,11 +95,7 @@ class WebDavFileSystem(private val source: FileSource) : FileSystemClient {
     override suspend fun openStream(path: String, position: Long): InputStream =
         withContext(Dispatchers.IO) {
             val relative = FsPaths.normalize(path).trim('/')
-            val url = if (relative.isEmpty()) {
-                baseUrl
-            } else {
-                baseUrl.resolve(relative) ?: throw FileSystemException("WebDAV 路径无效")
-            }
+            val url = urlFor(relative)
             val builder = Request.Builder()
                 .url(url)
                 .get()
@@ -100,6 +118,7 @@ class WebDavFileSystem(private val source: FileSource) : FileSystemClient {
                 throw FileSystemException("服务器返回了空内容")
             }
             val stream = body.byteStream()
+            var skippedPrefix = 0L
             if (position > 0L && response.code == 200) {
                 // Some WebDAV servers ignore Range; skip the already-sent prefix instead.
                 var remaining = position
@@ -108,15 +127,76 @@ class WebDavFileSystem(private val source: FileSource) : FileSystemClient {
                     val skipped = stream.skip(remaining)
                     if (skipped > 0L) {
                         remaining -= skipped
+                        skippedPrefix += skipped
                         continue
                     }
                     val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                     if (read < 0) break
                     remaining -= read
+                    skippedPrefix += read
                 }
             }
-            ResponseInputStream(response, stream)
+            ResponseInputStream(response, stream, skippedPrefix)
         }
+
+    override suspend fun upload(
+        path: String,
+        input: InputStream,
+        size: Long,
+        mimeType: String
+    ) = withContext(NonCancellable + Dispatchers.IO) {
+        val relative = FsPaths.normalize(path).trim('/')
+        if (relative.isEmpty()) throw FileSystemException("无法上传到根目录")
+        val url = urlFor(relative)
+        val body = object : RequestBody() {
+            override fun contentType(): MediaType? =
+                mimeType.takeIf { it.isNotBlank() }?.toMediaTypeOrNull()
+
+            // A negative length makes OkHttp fall back to chunked transfer, which mainstream
+            // WebDAV servers accept when the picker cannot report a file size.
+            override fun contentLength(): Long = size.coerceAtLeast(-1L)
+
+            override fun writeTo(sink: BufferedSink) {
+                val expected = contentLength()
+                input.source().use { source ->
+                    if (expected < 0L) {
+                        sink.writeAll(source)
+                        return
+                    }
+                    // SAF providers may report stale or zero sizes. Validate the stream against
+                    // the declared length so the server cannot silently store a truncated file.
+                    var remaining = expected
+                    val buffer = Buffer()
+                    while (remaining > 0L) {
+                        val read = source.read(buffer, minOf(remaining, 64L * 1024L))
+                        if (read < 0L) {
+                            throw IOException("文件内容长度小于声明大小，已中止上传")
+                        }
+                        sink.write(buffer, read)
+                        remaining -= read
+                    }
+                    if (source.read(buffer, 1L) != -1L) {
+                        throw IOException("文件内容长度大于声明大小，已中止上传")
+                    }
+                }
+            }
+
+            // The stream cannot be re-read, so OkHttp must not transparently retry a failed send.
+            override fun isOneShot(): Boolean = true
+        }
+        val request = Request.Builder()
+            .url(url)
+            .put(body)
+            .applyAuth()
+            .build()
+        input.use {
+            uploadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw FileSystemException(uploadError(response.code, response.message))
+                }
+            }
+        }
+    }
 
     override suspend fun close() {
         runCatching { client.dispatcher.executorService.shutdown() }
@@ -223,6 +303,20 @@ class WebDavFileSystem(private val source: FileSource) : FileSystemClient {
         return null
     }
 
+    private fun uploadError(code: Int, message: String): String = when (code) {
+        401 -> "认证失败（401），请检查用户名和密码"
+        403 -> "没有写入权限（403）"
+        404 -> "目标目录不存在（404）"
+        405 -> "服务器不支持上传（405）"
+        409 -> "目标目录不存在（409）"
+        413 -> "文件太大，服务器拒绝接收（413）"
+        423 -> "文件已被锁定（423）"
+        507 -> "服务器存储空间不足（507）"
+        in 300..399 -> "服务器返回重定向（$code），请检查 WebDAV 地址或改用 HTTPS"
+        in 500..599 -> "服务器错误（$code）"
+        else -> "上传失败：$code $message"
+    }
+
     private fun httpError(code: Int, message: String): String = when (code) {
         401 -> "认证失败（401），请检查用户名和密码"
         403 -> "没有访问权限（403）"
@@ -244,8 +338,15 @@ class WebDavFileSystem(private val source: FileSource) : FileSystemClient {
 
     private class ResponseInputStream(
         private val response: Response,
-        input: InputStream
-    ) : FilterInputStream(input) {
+        input: InputStream,
+        private var preconsumed: Long = 0L
+    ) : FilterInputStream(input), PreconsumedBytes {
+        override fun takePreconsumedBytes(): Long {
+            val value = preconsumed
+            preconsumed = 0L
+            return value
+        }
+
         override fun close() {
             runCatching { super.close() }
             response.close()

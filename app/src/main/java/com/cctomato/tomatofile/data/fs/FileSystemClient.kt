@@ -30,11 +30,28 @@ interface FileSystemClient {
         return input
     }
 
+    /**
+     * Uploads [input] to [path], replacing any existing file. [size] may be negative when the
+     * caller does not know it; read-only backends keep this default and surface a readable error.
+     */
+    suspend fun upload(path: String, input: InputStream, size: Long, mimeType: String) {
+        throw FileSystemException("当前存储类型不支持上传")
+    }
+
     suspend fun close()
 }
 
 /** Human friendly error shown by the UI. */
 class FileSystemException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * Implemented by streams that already pulled bytes off the network before being returned to the
+ * caller (e.g. a WebDAV server that ignored a Range header and had its prefix skipped).
+ */
+interface PreconsumedBytes {
+    /** Returns and clears the number of bytes already transferred. */
+    fun takePreconsumedBytes(): Long
+}
 
 fun Throwable.friendlyMessage(fallback: String = "操作失败"): String {
     val raw = message?.trim().orEmpty()

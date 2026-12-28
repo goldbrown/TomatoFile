@@ -2,14 +2,21 @@ package com.cctomato.tomatofile.data.repo
 
 import com.cctomato.tomatofile.data.cache.RemoteCache
 import com.cctomato.tomatofile.data.fs.FileSystemClient
+import com.cctomato.tomatofile.data.fs.FileSystemException
 import com.cctomato.tomatofile.data.fs.FtpFileSystem
 import com.cctomato.tomatofile.data.fs.LocalFileSystem
+import com.cctomato.tomatofile.data.fs.PreconsumedBytes
 import com.cctomato.tomatofile.data.fs.SmbFileSystem
 import com.cctomato.tomatofile.data.fs.WebDavFileSystem
 import com.cctomato.tomatofile.data.model.FileEntry
 import com.cctomato.tomatofile.data.model.FileSource
+import com.cctomato.tomatofile.data.model.FsPaths
 import com.cctomato.tomatofile.data.model.SourceType
+import com.cctomato.tomatofile.data.net.CountingInputStream
+import com.cctomato.tomatofile.data.net.NetworkSpeedMonitor
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -18,16 +25,22 @@ import java.util.concurrent.ConcurrentHashMap
  * Entry point used by the UI: creates protocol clients, lists directories, and resolves a remote
  * file to a cached local file for previews.
  */
-class FileRepository(private val cache: RemoteCache) {
+class FileRepository(
+    private val cache: RemoteCache,
+    private val networkSpeed: NetworkSpeedMonitor
+) {
     private val clients = ConcurrentHashMap<String, FileSystemClient>()
 
     fun client(source: FileSource): FileSystemClient = clients.getOrPut(source.id) {
-        when (source.type) {
+        val raw = when (source.type) {
             SourceType.LOCAL -> LocalFileSystem(source)
             SourceType.WEBDAV -> WebDavFileSystem(source)
             SourceType.SMB -> SmbFileSystem(source)
             SourceType.FTP -> FtpFileSystem(source)
         }
+        // Wrap every remote client so previews, thumbnails, playback streams and uploads all
+        // feed the same speed meter; local file access never counts as network traffic.
+        if (source.type == SourceType.LOCAL) raw else CountingFileSystemClient(raw, networkSpeed)
     }
 
     suspend fun list(source: FileSource, path: String): List<FileEntry> = withContext(Dispatchers.IO) {
@@ -55,6 +68,29 @@ class FileRepository(private val cache: RemoteCache) {
         }
     }
 
+    /** Uploads a local stream into [directory] under [name] and drops any stale cached copy. */
+    suspend fun upload(
+        source: FileSource,
+        directory: String,
+        name: String,
+        input: InputStream,
+        size: Long,
+        mimeType: String
+    ): String = withContext(Dispatchers.IO) {
+        if (name.isBlank() || name == "." || name == ".." ||
+            name.contains('/') || name.contains('\\')
+        ) {
+            throw FileSystemException("文件名无效：$name")
+        }
+        val target = FsPaths.join(directory, name)
+        client(source).upload(target, input, size, mimeType)
+        if (source.type != SourceType.LOCAL) {
+            // The PUT already succeeded; finish the cache cleanup even if the caller was cancelled.
+            withContext(NonCancellable) { cache.invalidate(source.id, target) }
+        }
+        target
+    }
+
     suspend fun invalidate(sourceId: String) {
         val removed = clients.remove(sourceId)
         if (removed != null) runCatching { removed.close() }
@@ -69,4 +105,34 @@ class FileRepository(private val cache: RemoteCache) {
     suspend fun close() = invalidateAll()
 
     fun cachedFileCount(): Int = clients.size
+}
+
+/** Decorator that reports downloaded and uploaded bytes to [monitor]. */
+private class CountingFileSystemClient(
+    private val delegate: FileSystemClient,
+    private val monitor: NetworkSpeedMonitor
+) : FileSystemClient {
+
+    override suspend fun list(path: String): List<FileEntry> = delegate.list(path)
+
+    override suspend fun openStream(path: String): InputStream =
+        wrapDownload(delegate.openStream(path))
+
+    override suspend fun openStream(path: String, position: Long): InputStream =
+        wrapDownload(delegate.openStream(path, position))
+
+    private fun wrapDownload(stream: InputStream): InputStream {
+        if (stream is PreconsumedBytes) {
+            val preconsumed = stream.takePreconsumedBytes()
+            if (preconsumed > 0L) monitor.addDownload(preconsumed)
+        }
+        return CountingInputStream(stream) { monitor.addDownload(it) }
+    }
+
+    override suspend fun upload(path: String, input: InputStream, size: Long, mimeType: String) {
+        val counted = CountingInputStream(input) { monitor.addUpload(it) }
+        delegate.upload(path, counted, size, mimeType)
+    }
+
+    override suspend fun close() = delegate.close()
 }

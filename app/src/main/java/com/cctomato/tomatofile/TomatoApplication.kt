@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import com.cctomato.tomatofile.data.cache.RemoteCache
 import com.cctomato.tomatofile.data.crypto.TokenCrypto
+import com.cctomato.tomatofile.data.net.NetworkSpeedMonitor
 import com.cctomato.tomatofile.data.repo.FileRepository
 import com.cctomato.tomatofile.data.store.SettingsStore
 import com.cctomato.tomatofile.data.store.SourceStore
@@ -16,8 +17,9 @@ class AppContainer(context: Context) {
     val settings = SettingsStore(context)
     val crypto = TokenCrypto()
     val sources = SourceStore(context, crypto)
+    val networkSpeed = NetworkSpeedMonitor()
     val cache = RemoteCache(context, settings)
-    val repository = FileRepository(cache)
+    val repository = FileRepository(cache, networkSpeed)
 }
 
 class TomatoApplication : Application(), ImageLoaderFactory {

@@ -75,6 +75,7 @@ import com.cctomato.tomatofile.ui.components.FileTypeBadge
 import com.cctomato.tomatofile.ui.components.GradientButton
 import com.cctomato.tomatofile.ui.components.InfoRow
 import com.cctomato.tomatofile.ui.components.LoadingPane
+import com.cctomato.tomatofile.ui.components.NetworkSpeedBadge
 import com.cctomato.tomatofile.ui.components.RoundIconButton
 import com.cctomato.tomatofile.ui.components.ScreenTopBar
 import com.cctomato.tomatofile.ui.components.kindIcon
@@ -190,6 +191,12 @@ fun PreviewScreen(
                             )
                         }
                     }
+                    // Overlaid on the content so the preview never shifts when the badge shows.
+                    NetworkSpeedBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
                 }
             }
         }

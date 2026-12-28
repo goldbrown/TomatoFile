@@ -4,6 +4,7 @@ import android.content.Context
 import com.cctomato.tomatofile.data.model.CacheStats
 import com.cctomato.tomatofile.data.model.FileEntry
 import com.cctomato.tomatofile.data.model.FileSource
+import com.cctomato.tomatofile.data.model.FsPaths
 import com.cctomato.tomatofile.data.store.SettingsStore
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -157,6 +158,22 @@ class RemoteCache(
                 }
             }
             persistIndexLocked()
+        }
+    }
+
+    /** Drops the cached copy of one remote file, e.g. after an upload overwrote it. */
+    suspend fun invalidate(sourceId: String, path: String) = withContext(Dispatchers.IO) {
+        ensureLoaded()
+        val key = cacheKey(sourceId, FsPaths.normalize(path))
+        // Wait for an in-flight download of the same key so it cannot insert its old bytes after
+        // the invalidation ran.
+        val lock = downloadLocks.getOrPut(key) { Mutex() }
+        lock.withLock {
+            indexLock.withLock {
+                val removed = entries.remove(key) ?: return@withLock
+                File(rootDir, removed.fileName).delete()
+                persistIndexLocked()
+            }
         }
     }
 

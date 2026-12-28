@@ -1,6 +1,8 @@
 package com.cctomato.tomatofile.ui.browse
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -44,6 +47,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +77,7 @@ import com.cctomato.tomatofile.data.model.FileSource
 import com.cctomato.tomatofile.data.model.FsPaths
 import com.cctomato.tomatofile.data.model.PreviewKind
 import com.cctomato.tomatofile.data.model.SortMode
+import com.cctomato.tomatofile.data.model.SourceType
 import com.cctomato.tomatofile.data.model.ViewMode
 import com.cctomato.tomatofile.tomatoContainer
 import com.cctomato.tomatofile.ui.components.AppBackground
@@ -79,6 +85,7 @@ import com.cctomato.tomatofile.ui.components.EmptyState
 import com.cctomato.tomatofile.ui.components.ErrorState
 import com.cctomato.tomatofile.ui.components.FileTypeBadge
 import com.cctomato.tomatofile.ui.components.LoadingPane
+import com.cctomato.tomatofile.ui.components.NetworkSpeedBadge
 import com.cctomato.tomatofile.ui.components.RoundIconButton
 import com.cctomato.tomatofile.ui.components.ScreenTopBar
 import com.cctomato.tomatofile.ui.theme.TomatoAccents
@@ -105,6 +112,19 @@ fun BrowseScreen(
     val viewMode by settings.viewMode.collectAsStateWithLifecycle()
     var sortMenu by remember { mutableStateOf(false) }
     var hasPermission by remember { mutableStateOf(StoragePermissions.hasAllFilesAccess(context)) }
+    val snackbar = remember { SnackbarHostState() }
+    val pickFiles = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.upload(uris)
+    }
+
+    LaunchedEffect(state.uploadMessage) {
+        val message = state.uploadMessage ?: return@LaunchedEffect
+        // Consume before showing so leaving the screen mid-snackbar cannot replay the message.
+        viewModel.consumeUploadMessage()
+        snackbar.showSnackbar(message)
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         hasPermission = StoragePermissions.hasAllFilesAccess(context)
@@ -130,7 +150,8 @@ fun BrowseScreen(
     }
 
     AppBackground {
-        Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
             ScreenTopBar(
                 title = source?.name ?: "正在打开…",
                 subtitle = state.path.takeIf { it != "/" } ?: source?.type?.label,
@@ -138,6 +159,16 @@ fun BrowseScreen(
                     if (!FsPaths.isRoot(state.path)) viewModel.goUp() else onBack()
                 }
             ) {
+                if (source?.type == SourceType.WEBDAV) {
+                    RoundIconButton(
+                        icon = Icons.Rounded.Upload,
+                        contentDescription = "上传文件",
+                        onClick = {
+                            if (!state.uploading) pickFiles.launch(arrayOf("*/*"))
+                        }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 RoundIconButton(
                     icon = if (viewMode == ViewMode.LIST) Icons.Rounded.GridView else Icons.Rounded.ViewList,
                     contentDescription = "切换视图",
@@ -199,11 +230,43 @@ fun BrowseScreen(
                 Spacer(Modifier.width(6.dp))
             }
 
-            Breadcrumbs(
-                source = source,
-                path = state.path,
-                onNavigate = { viewModel.navigateTo(it) }
-            )
+            Box(Modifier.fillMaxWidth()) {
+                Breadcrumbs(
+                    source = source,
+                    path = state.path,
+                    onNavigate = { viewModel.navigateTo(it) }
+                )
+                // Overlaid on the breadcrumb row so appearing/disappearing never shifts the list.
+                NetworkSpeedBadge(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 16.dp)
+                )
+            }
+
+            if (state.uploading) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "正在上传 ${state.uploadDone + 1}/${state.uploadTotal}…",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
 
             if (state.refreshing && entries.isNotEmpty()) {
                 LinearProgressIndicator(
@@ -261,6 +324,13 @@ fun BrowseScreen(
                     )
                 }
             }
+            }
+            SnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+            )
         }
     }
 }

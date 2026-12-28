@@ -77,6 +77,7 @@ import com.cctomato.tomatofile.ui.components.AppBackground
 import com.cctomato.tomatofile.ui.components.ErrorState
 import com.cctomato.tomatofile.ui.components.GradientButton
 import com.cctomato.tomatofile.ui.components.InfoRow
+import com.cctomato.tomatofile.ui.components.NetworkSpeedBadge
 import com.cctomato.tomatofile.ui.components.ScreenTopBar
 import com.cctomato.tomatofile.util.AuthorLink
 import com.cctomato.tomatofile.util.ExternalIntents
@@ -270,6 +271,11 @@ private fun ViewerContent(
                     style = MaterialTheme.typography.labelMedium
                 )
             }
+            NetworkSpeedBadge(
+                modifier = Modifier.padding(end = 6.dp),
+                containerColor = Color.White.copy(alpha = 0.18f),
+                contentColor = Color.White
+            )
             IconButton(onClick = { loadMetadata(openSheet = true) }) {
                 Icon(Icons.Rounded.Info, contentDescription = "图片元数据", tint = Color.White)
             }
