@@ -84,6 +84,7 @@ import com.cctomato.tomatofile.util.ExternalIntents
 import com.cctomato.tomatofile.util.findActivity
 import com.cctomato.tomatofile.util.formatBytes
 import com.cctomato.tomatofile.util.formatDate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
@@ -400,10 +401,27 @@ private fun ViewerPage(
     val context = LocalContext.current
     var attempt by remember(entry.path) { mutableIntStateOf(0) }
     var result by remember(entry.path, attempt) { mutableStateOf<Result<File>?>(null) }
+    var thumbnail by remember(entry.path) { mutableStateOf<File?>(null) }
     LaunchedEffect(entry.path, attempt) {
-        result = runCatching { viewModel.fileFor(entry) }
+        result = try {
+            Result.success(viewModel.fileFor(entry))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+    LaunchedEffect(entry.path) {
+        thumbnail = try {
+            viewModel.thumbnailFor(entry)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
     }
     val file = result?.getOrNull()
+    val preview = thumbnail
     var decodeFailed by remember(entry.path, attempt) { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -450,6 +468,22 @@ private fun ViewerPage(
                         }
                     }
                 }
+            }
+            result == null && preview != null -> {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(preview)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = entry.name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(28.dp)
+                )
             }
             result == null -> CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
             else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {

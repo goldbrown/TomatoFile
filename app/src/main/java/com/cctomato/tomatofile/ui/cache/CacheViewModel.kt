@@ -43,6 +43,7 @@ class CacheViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = true
             container.cache.clearAll()
             container.streamCache.clearAll()
+            container.thumbnails.clearAll()
             runCatching {
                 withContext(Dispatchers.IO) {
                     coil.Coil.imageLoader(getApplication()).diskCache?.clear()
@@ -58,6 +59,7 @@ class CacheViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = true
             container.cache.clearSource(sourceId)
             container.streamCache.clearSource(sourceId)
+            container.thumbnails.clearSource(sourceId)
             _stats.value = combinedStats()
             _busy.value = false
         }

@@ -85,6 +85,13 @@ class ViewerViewModel(
         return container.repository.localFile(state.source, entry)
     }
 
+    /** Small cached thumbnail used as an instant placeholder while the original downloads. */
+    suspend fun thumbnailFor(entry: FileEntry): File {
+        val ready = _state.value as? ViewerUiState.Ready
+            ?: throw IllegalStateException("图片列表尚未加载")
+        return container.thumbnails.thumbnail(ready.source, entry)
+    }
+
     suspend fun metadataFor(entry: FileEntry): ImageMetadata {
         metadataCache[entry.path]?.let { return it }
         val file = fileFor(entry)

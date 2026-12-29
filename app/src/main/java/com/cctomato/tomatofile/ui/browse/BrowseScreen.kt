@@ -96,6 +96,7 @@ import com.cctomato.tomatofile.util.StoragePermissions
 import com.cctomato.tomatofile.util.formatBytes
 import com.cctomato.tomatofile.util.formatDate
 import java.io.File
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun BrowseScreen(
@@ -637,16 +638,24 @@ private fun EntryThumbnail(
     badgeSize: androidx.compose.ui.unit.Dp
 ) {
     val context = LocalContext.current
-    val repository = context.tomatoContainer.repository
+    val thumbnails = context.tomatoContainer.thumbnails
     if (!entry.isImage || source == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             FileTypeBadge(entry.kind, size = badgeSize)
         }
         return
     }
-    var result by remember(entry.path, source.id) { mutableStateOf<Result<File>?>(null) }
-    LaunchedEffect(entry.path, source.id) {
-        result = runCatching { repository.localFile(source, entry) }
+    var result by remember(entry.path, entry.lastModified, entry.size, source.id) {
+        mutableStateOf<Result<File>?>(null)
+    }
+    LaunchedEffect(entry.path, entry.lastModified, entry.size, source.id) {
+        result = try {
+            Result.success(thumbnails.thumbnail(source, entry))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
     val file = result?.getOrNull()
     when {

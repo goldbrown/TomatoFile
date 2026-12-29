@@ -76,6 +76,7 @@ class BrowseViewModel(
 
     fun load(path: String, refresh: Boolean = false) {
         val normalized = FsPaths.normalize(path)
+        if (refresh) container.thumbnails.invalidateDirectory(sourceId, normalized)
         val current = ++requestId
         // Clear the previous directory immediately so a slow listing cannot show stale files.
         _state.update {
@@ -109,7 +110,7 @@ class BrowseViewModel(
                 )
             }
             runCatching {
-                container.repository.list(source, normalized)
+                container.repository.list(source, normalized, forceRefresh = refresh)
             }.onSuccess { entries ->
                 if (current != requestId) return@onSuccess
                 _state.update {

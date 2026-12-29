@@ -1,5 +1,6 @@
 package com.cctomato.tomatofile.data.repo
 
+import com.cctomato.tomatofile.data.cache.ListingCache
 import com.cctomato.tomatofile.data.cache.RemoteCache
 import com.cctomato.tomatofile.data.cache.StreamCache
 import com.cctomato.tomatofile.data.fs.FileSystemClient
@@ -15,6 +16,7 @@ import com.cctomato.tomatofile.data.model.FsPaths
 import com.cctomato.tomatofile.data.model.SourceType
 import com.cctomato.tomatofile.data.net.CountingInputStream
 import com.cctomato.tomatofile.data.net.NetworkSpeedMonitor
+import com.cctomato.tomatofile.data.thumb.ThumbnailProtocol
 import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -29,7 +31,8 @@ import java.util.concurrent.ConcurrentHashMap
 class FileRepository(
     private val cache: RemoteCache,
     private val networkSpeed: NetworkSpeedMonitor,
-    val streamCache: StreamCache? = null
+    val streamCache: StreamCache? = null,
+    private val listingCache: ListingCache = ListingCache()
 ) {
     private val clients = ConcurrentHashMap<String, FileSystemClient>()
 
@@ -45,13 +48,26 @@ class FileRepository(
         if (source.type == SourceType.LOCAL) raw else CountingFileSystemClient(raw, networkSpeed)
     }
 
-    suspend fun list(source: FileSource, path: String): List<FileEntry> = withContext(Dispatchers.IO) {
-        client(source).list(path)
+    suspend fun list(
+        source: FileSource,
+        path: String,
+        forceRefresh: Boolean = false
+    ): List<FileEntry> {
+        val normalized = FsPaths.normalize(path)
+        return listingCache.getOrLoad(source.id, normalized, forceRefresh) {
+            withContext(Dispatchers.IO) {
+                val entries = client(source).list(normalized)
+                // Pre-generated thumbnails live in a reserved root folder; keep it out of the browser.
+                if (ThumbnailProtocol.supports(source.type)) {
+                    entries.filterNot { ThumbnailProtocol.isReservedPath(it.path) }
+                } else {
+                    entries
+                }
+            }
+        }
     }
 
-    suspend fun test(source: FileSource): Int = withContext(Dispatchers.IO) {
-        client(source).list("/").size
-    }
+    suspend fun test(source: FileSource): Int = list(source, "/", forceRefresh = true).size
 
     /** Opens a raw stream (optionally at a byte offset) without going through the preview cache. */
     suspend fun openStream(source: FileSource, path: String, position: Long = 0L): java.io.InputStream =
@@ -86,6 +102,7 @@ class FileRepository(
         }
         val target = FsPaths.join(directory, name)
         client(source).upload(target, input, size, mimeType)
+        listingCache.invalidate(source.id, directory)
         if (source.type != SourceType.LOCAL) {
             // The PUT already succeeded; finish the cache cleanup even if the caller was cancelled.
             withContext(NonCancellable) {
@@ -97,11 +114,13 @@ class FileRepository(
     }
 
     suspend fun invalidate(sourceId: String) {
+        listingCache.invalidateSource(sourceId)
         val removed = clients.remove(sourceId)
         if (removed != null) runCatching { removed.close() }
     }
 
     suspend fun invalidateAll() {
+        listingCache.clear()
         val snapshot = clients.values.toList()
         clients.clear()
         snapshot.forEach { runCatching { it.close() } }
