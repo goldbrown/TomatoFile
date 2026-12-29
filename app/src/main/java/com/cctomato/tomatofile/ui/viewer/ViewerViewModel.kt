@@ -13,7 +13,9 @@ import com.cctomato.tomatofile.data.model.ImageMetadata
 import com.cctomato.tomatofile.tomatoContainer
 import com.cctomato.tomatofile.ui.nav.Routes
 import com.cctomato.tomatofile.util.NaturalOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,6 +44,7 @@ class ViewerViewModel(
     private val sourceId: String = savedStateHandle.get<String>("sourceId").orEmpty()
     private val currentPath: String = Routes.decodePath(savedStateHandle.get<String>("path"))
     private val metadataCache = ConcurrentHashMap<String, ImageMetadata>()
+    private var prefetchJob: Job? = null
 
     private val _state = MutableStateFlow<ViewerUiState>(ViewerUiState.Loading)
     val state: StateFlow<ViewerUiState> = _state.asStateFlow()
@@ -90,6 +93,24 @@ class ViewerViewModel(
         val ready = _state.value as? ViewerUiState.Ready
             ?: throw IllegalStateException("图片列表尚未加载")
         return container.thumbnails.thumbnail(ready.source, entry)
+    }
+
+    /**
+     * Downloads a neighbouring page into the original-image cache in the background, so swiping
+     * after the current image has loaded does not wait on the network. Only one prefetch runs at
+     * a time to keep the full link for the page the user is looking at.
+     */
+    fun prefetch(entry: FileEntry) {
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            try {
+                fileFor(entry)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // A failed prefetch is harmless; the page will retry when it becomes active.
+            }
+        }
     }
 
     suspend fun metadataFor(entry: FileEntry): ImageMetadata {

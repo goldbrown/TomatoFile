@@ -5,7 +5,6 @@ import com.cctomato.tomatofile.data.fs.FileSystemException
 import com.cctomato.tomatofile.data.model.FileEntry
 import com.cctomato.tomatofile.data.model.FileSource
 import com.cctomato.tomatofile.data.model.FsPaths
-import com.cctomato.tomatofile.data.model.SourceType
 import com.cctomato.tomatofile.data.repo.FileRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -107,21 +106,11 @@ class ThumbnailRepository(
     }
 
     private suspend fun generateFromOriginal(source: FileSource, entry: FileEntry): File {
-        var downloaded: File? = null
-        try {
-            val inputFile: File = if (source.type == SourceType.LOCAL) {
-                repository.localFile(source, entry)
-            } else {
-                val temp = cache.createTempFile().also { downloaded = it }
-                repository.openStream(source, entry.path).use { input ->
-                    temp.outputStream().use { output -> copyCancellable(input, output) }
-                }
-                temp
-            }
-            return encode(source.id, entry, inputFile)
-        } finally {
-            downloaded?.delete()
-        }
+        // Go through the original-image cache instead of a throwaway temp download: at ~2 MB/s an
+        // 8 MB original takes 4 s, and the viewer would otherwise download the same bytes again
+        // when the thumbnail is tapped. Now the viewer opens instantly from the cache.
+        val inputFile: File = repository.localFile(source, entry)
+        return encode(source.id, entry, inputFile)
     }
 
     private suspend fun encode(sourceId: String, entry: FileEntry, input: File): File {

@@ -179,6 +179,14 @@ private fun ViewerContent(
         linkReady = loadedPages.contains(pagerState.currentPage)
     }
 
+    // Warm the next page only after the current image is on screen; downloading both at once
+    // splits the ~2 MB/s link and doubles the wait for the image the user just opened.
+    LaunchedEffect(pagerState.currentPage, loadedPages) {
+        val page = pagerState.currentPage
+        if (page !in loadedPages) return@LaunchedEffect
+        state.images.getOrNull(page + 1)?.let { viewModel.prefetch(it) }
+    }
+
     fun loadMetadata(openSheet: Boolean) {
         showMetadata = openSheet
         if (metadata != null) return
@@ -231,6 +239,7 @@ private fun ViewerContent(
             ViewerPage(
                 entry = state.images[page],
                 viewModel = viewModel,
+                active = page == pagerState.currentPage,
                 onLoaded = {
                     loadedPages = loadedPages + page
                     if (page == pagerState.currentPage) linkReady = true
@@ -395,6 +404,7 @@ private fun ViewerContent(
 private fun ViewerPage(
     entry: FileEntry,
     viewModel: ViewerViewModel,
+    active: Boolean,
     onLoaded: () -> Unit,
     onZoomChanged: (Boolean) -> Unit
 ) {
@@ -402,7 +412,10 @@ private fun ViewerPage(
     var attempt by remember(entry.path) { mutableIntStateOf(0) }
     var result by remember(entry.path, attempt) { mutableStateOf<Result<File>?>(null) }
     var thumbnail by remember(entry.path) { mutableStateOf<File?>(null) }
-    LaunchedEffect(entry.path, attempt) {
+    // Off-screen pager pages stay composed for their size, but must not start their own
+    // full-size download; prefetch handles them once the visible page has finished loading.
+    LaunchedEffect(entry.path, attempt, active) {
+        if (!active) return@LaunchedEffect
         result = try {
             Result.success(viewModel.fileFor(entry))
         } catch (cancelled: CancellationException) {
@@ -411,7 +424,8 @@ private fun ViewerPage(
             Result.failure(t)
         }
     }
-    LaunchedEffect(entry.path) {
+    LaunchedEffect(entry.path, active) {
+        if (!active) return@LaunchedEffect
         thumbnail = try {
             viewModel.thumbnailFor(entry)
         } catch (cancelled: CancellationException) {
